@@ -15,8 +15,8 @@ jobs:
       key: ${{ steps.cache-key.outputs.key }}
 
     env:
-      SOURCEMOD_REF: 'e0e018c5ebcd11df9bab91b43d40bf148805c684'
-      AMBUILD_REF: '2d4620da4cdaf89cf25afc3577f920e6138ae7cd'
+      SOURCEMOD_REF: 'f7fd4fe4a70ef6adca050367c6834ab6013a62f5'
+      AMBUILD_REF: '9ed1920068c8a767ae78022102abc93a6822eaad'
     steps:
       - uses: actions/checkout@v4
 

@@ -24,7 +24,9 @@ This repository builds the `accelerator` extension itself. It does not vendor or
 
 - SourceMod package compatibility:
   - API8 builds: SourceMod `1.12.x`
-  - API9 builds: SourceMod `1.13.0.7354+`
+  - API9 builds: SourceMod `1.13.0.7354+`, up to the snapshot that raised the
+    extension API to 10
+  - API10 builds: SourceMod `1.13` snapshots that require extension API 10
 - Supported runtime targets:
   - Linux `x86` / `x86_64`
   - Windows `x86` / `x86_64`
@@ -269,12 +271,20 @@ Build/package matrix:
 - Linux API8: SourceMod `1.12.x`, `x86` + `x86_64`
 - Windows API9: SourceMod `1.13.0.7354+`, `x86` + `x86_64`
 - Linux API9: SourceMod `1.13.0.7354+`, `x86` + `x86_64`
+- Windows API10: SourceMod `1.13` with extension API 10, `x86` + `x86_64`
+- Linux API10: SourceMod `1.13` with extension API 10, `x86` + `x86_64`
+
+The extension API version is not a build switch. It is baked in by the
+SourceMod checkout that `--sm-path` points at, so keep one checkout per API
+level and build each of them separately.
 
 Requirements:
 
 - Python
 - a SourceMod source checkout available via `--sm-path` or the `SOURCEMOD` environment variable
-- `ambuild2` and a working C/C++ toolchain for the requested targets
+- `ambuild2` and a working C/C++ toolchain for the requested targets; the
+  extension is compiled as C++20, so use at least GCC 11, Clang 14 or
+  Visual Studio 2022
 - Docker only if you want to use the optional containerized Linux helper flow
 
 The local command plugin can be rebuilt separately with `spcomp`:
@@ -300,7 +310,7 @@ powershell -ExecutionPolicy Bypass -File buildbot/build_linux_accelerator.ps1 -S
 
 This flow:
 
-- runs entirely inside the Docker image `accelerator-linux-builder:bullseye`
+- runs entirely inside the Docker image `accelerator-linux-builder:bookworm`
 - stages the Linux build in a separate working directory
 - keeps Linux build products out of the main repository tree
 
@@ -311,7 +321,7 @@ powershell -ExecutionPolicy Bypass -File buildbot/build_linux_carburetor.ps1 -Ca
 powershell -ExecutionPolicy Bypass -File buildbot/build_linux_carburetor.ps1 -CarburetorRoot /path/to/carburetor -Arch x64 -BuildDir build-linux-carburetor-x64
 ```
 
-The helper scripts use the local Docker image `accelerator-linux-builder:bullseye` so the Linux toolchain is installed once at image-build time, not on every build run.
+The helper scripts use the local Docker image `accelerator-linux-builder:bookworm` so the Linux toolchain is installed once at image-build time, not on every build run.
 
 Optional staging override for the containerized helper flow:
 
@@ -345,6 +355,10 @@ powershell -ExecutionPolicy Bypass -File buildbot\build_windows_accelerator.ps1 
 :: accelerator API9
 powershell -ExecutionPolicy Bypass -File buildbot\build_windows_accelerator.ps1 -SourceModPath C:\path\to\sourcemod-api9 -BuildDir build\win-accelerator-api9-x86 -Targets x86
 powershell -ExecutionPolicy Bypass -File buildbot\build_windows_accelerator.ps1 -SourceModPath C:\path\to\sourcemod-api9 -BuildDir build\win-accelerator-api9-x64 -Targets x86_64
+
+:: accelerator API10
+powershell -ExecutionPolicy Bypass -File buildbot\build_windows_accelerator.ps1 -SourceModPath C:\path\to\sourcemod-api10 -BuildDir build\win-accelerator-api10-x86 -Targets x86
+powershell -ExecutionPolicy Bypass -File buildbot\build_windows_accelerator.ps1 -SourceModPath C:\path\to\sourcemod-api10 -BuildDir build\win-accelerator-api10-x64 -Targets x86_64
 
 :: carburetor
 powershell -ExecutionPolicy Bypass -File buildbot\build_windows_carburetor.ps1 -CarburetorRoot C:\path\to\carburetor -Arch x86 -BuildDir build\win-carburetor-x86

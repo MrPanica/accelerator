@@ -4,7 +4,7 @@ param(
 
     [string]$BuildDir = "build/linux-accelerator",
     [string]$Targets = "x86,x86_64",
-    [string]$DockerImage = "accelerator-linux-builder:bullseye",
+    [string]$DockerImage = "accelerator-linux-builder:bookworm",
     [string]$StageRoot = (Join-Path (Split-Path -Parent $PSScriptRoot) "..\accelerator-linux-stage")
 )
 

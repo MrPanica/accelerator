@@ -35,7 +35,7 @@ bootstrapPkgs()
         clang                           \
         make                            \
         python3-httplib2 python3-pip    \
-        lib32stdc++-10-dev lib32z1-dev libc6-dev-i386 linux-libc-dev:i386 \
+        lib32stdc++-12-dev lib32z1-dev libc6-dev-i386 linux-libc-dev:i386 \
         libzstd-dev libzstd-dev:i386 zlib1g-dev zlib1g-dev:i386
 
         # force clang to be our compiler no matter what, hopefully
@@ -55,7 +55,7 @@ bootstrapAM()
 {
     # need to install ambuild if we already cloned, otherwise checkout-deps will do it 4 us
     if test -f "${succCloneLocation}"; then
-        pip install /accelerator/"${amTempLocation}"/ambuild
+        pip install --break-system-packages /accelerator/"${amTempLocation}"/ambuild
         return 255;
     fi
 
@@ -65,7 +65,7 @@ bootstrapAM()
         git clone -b ${smBranch} --recursive --depth 1 https://github.com/alliedmodders/sourcemod sourcemod             || exit 1
         sed -i 's/^#define SMINTERFACE_GAMEHELPERS_VERSION[[:space:]]\+13$/#define SMINTERFACE_GAMEHELPERS_VERSION\t\t1/' sourcemod/public/IGameHelpers.h
         git clone                --recursive --depth 1 https://github.com/alliedmodders/ambuild ambuild                 || exit 1
-        pip install ./ambuild
+        pip install --break-system-packages ./ambuild
 
         # make a blank file so that we don't reclone everything if we don't need to
         true > "${succCloneLocation}" || exit 1

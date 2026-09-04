@@ -1,4 +1,4 @@
-FROM debian:11-slim
+FROM debian:12-slim
 
 RUN dpkg --add-architecture i386 \
     && apt-get -o Acquire::Retries=5 update -y \
@@ -15,11 +15,11 @@ RUN dpkg --add-architecture i386 \
         python3 \
         python3-pip \
         procps \
-        lib32stdc++-10-dev \
+        lib32stdc++-12-dev \
         lib32z1-dev \
         libc6-dev-i386 \
         linux-libc-dev:i386 \
         zlib1g-dev \
         zlib1g-dev:i386 \
-    && python3 -m pip install --no-cache-dir git+https://github.com/alliedmodders/ambuild.git \
+    && python3 -m pip install --break-system-packages --no-cache-dir git+https://github.com/alliedmodders/ambuild.git \
     && rm -rf /var/lib/apt/lists/*

@@ -152,6 +152,16 @@ class AcceleratorConfig(object):
       self.configure_cxx(cxx)
 
   def configure_extension(self, compiler, context):
+    # The SourceMod 1.13 headers (AMTL and the SourcePawn API) require C++20.
+    # Only the extension includes them, so the bundled third_party code is
+    # left alone and keeps building as C++17.
+    if compiler.like('gcc'):
+      compiler.cxxflags = [flag for flag in compiler.cxxflags if not flag.startswith('-std=')]
+      compiler.cxxflags += ['-std=c++20']
+    elif compiler.family == 'msvc':
+      compiler.cxxflags = [flag for flag in compiler.cxxflags if not flag.startswith('/std:')]
+      compiler.cxxflags += ['/std:c++20']
+
     compiler.cxxincludes += [
       os.path.join(context.currentSourcePath),
       os.path.join(context.sourcePath, 'third_party'),

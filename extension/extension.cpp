@@ -832,7 +832,8 @@ namespace
 		std::string wrappedCommand = commandLine + " 2>&1";
 		FILE *pipe = _popen(wrappedCommand.c_str(), "r");
 #else
-		FILE *pipe = popen((commandLine + " 2>&1").c_str(), "r");
+		// Carburetor writes JSON to stdout and diagnostic messages to stderr.
+		FILE *pipe = popen(commandLine.c_str(), "r");
 #endif
 		if (!pipe) {
 			error = "Failed to launch external command";
@@ -3787,25 +3788,6 @@ class UploadThread: public IThread
 	}
 } uploadThread;
 
-class SourcePawnNotifyThread : public IThread
-{
-public:
-
-	void RunThread(IThreadHandle* pHandle) {
-		for (;;) {
-			// Wait until OnMapStart is called once, this should be enough delay to make sure plugins are loaded.
-			if (g_accelerator.IsMapStarted() && g_accelerator.IsDoneUploading()) {
-				break;
-			}
-			std::this_thread::sleep_for(std::chrono::milliseconds(100));
-		}
-	}
-
-	void OnTerminate(IThreadHandle* pHandle, bool cancel) {
-	}
-
-} spNotifyThread;
-
 static void StartAcceleratorBackgroundThreads()
 {
 	if (acceleratorBackgroundThreadsStarted.exchange(true, std::memory_order_relaxed)) {
@@ -3819,10 +3801,6 @@ static void StartAcceleratorBackgroundThreads()
 		g_accelerator.MarkAsDoneUploading();
 		StartLocalDumpWorker();
 	}
-
-	// This thread waits for Accelerator to finish uploading and for the first OnMapStart call,
-	// then fires a SourceMod forward.
-	threader->MakeThread(&spNotifyThread);
 }
 
 class VFuncEmptyClass {};

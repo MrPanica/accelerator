@@ -9,7 +9,7 @@ public Plugin myinfo =
 	name = "Accelerator Local",
 	author = "OpenAI",
 	description = "Local dump console commands for Accelerator",
-	version = "2.7.1",
+	version = "2.7.2",
 	url = "https://github.com/asherkin/accelerator"
 };
 

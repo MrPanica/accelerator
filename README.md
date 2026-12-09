@@ -24,7 +24,8 @@ This repository builds the `accelerator` extension itself. It does not vendor or
 
 - SourceMod package compatibility:
   - API8 builds: SourceMod `1.12.x`
-  - API9 builds: SourceMod `1.13.0.7354+`
+  - API9 builds: SourceMod builds that accept extension API 9, including `1.13.0.7354` and `1.13.0.7498`. Builds requiring API 10 only, such as `1.13.0.7460`, reject this package.
+  - API10 builds: SourceMod builds that require extension API 10, such as `1.13.0.7460`. SourceMod `1.13.0.7498` rejects API 10.
 - Supported runtime targets:
   - Linux `x86` / `x86_64`
   - Windows `x86` / `x86_64`
@@ -267,8 +268,9 @@ Build/package matrix:
 
 - Windows API8: SourceMod `1.12.x`, `x86` + `x86_64`
 - Linux API8: SourceMod `1.12.x`, `x86` + `x86_64`
-- Windows API9: SourceMod `1.13.0.7354+`, `x86` + `x86_64`
-- Linux API9: SourceMod `1.13.0.7354+`, `x86` + `x86_64`
+- Windows API9: SDK from SourceMod `1.13.0.7354`, `x86` + `x86_64`
+- Linux API9: SDK from SourceMod `1.13.0.7354`, `x86` + `x86_64`
+- Windows and Linux API10: SDK from SourceMod `1.13.0.7460`, `x86` + `x86_64`
 
 Requirements:
 
@@ -276,6 +278,8 @@ Requirements:
 - a SourceMod source checkout available via `--sm-path` or the `SOURCEMOD` environment variable
 - `ambuild2` and a working C/C++ toolchain for the requested targets
 - Docker only if you want to use the optional containerized Linux helper flow
+
+Use the SourceMod `1.12.0.7263` release checkout when building the API8 package for SourceMod 1.12. For API9 and API10, use the SDK from SourceMod `1.13.0.7354` and `1.13.0.7460`, respectively. Initialize each checkout's submodules so the SourcePawn headers match the SDK.
 
 The local command plugin can be rebuilt separately with `spcomp`:
 
@@ -286,7 +290,7 @@ spcomp scripting/accelerator_local.sp -i=scripting/include -o=accelerator_local.
 Linux native build:
 
 ```bash
-python configure.py --sm-path=/path/to/sourcemod --targets=x86,x86_64
+python configure.py --sm-path=/path/to/sourcemod --targets=x86,x86_64 --enable-optimize
 ambuild
 ```
 

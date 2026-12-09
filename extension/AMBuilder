@@ -34,7 +34,8 @@ for cxx in Accelerator.targets:
 
   if compiler.target.platform in ['linux']:
     exports_map = os.path.join(builder.currentSourcePath, 'exports.map')
-    compiler.linkflags += ['-Wl,--version-script=' + exports_map]
+    # Older SourceMod builds export their static C++ runtime into the process.
+    compiler.linkflags += ['-static-libstdc++', '-Wl,--version-script=' + exports_map]
     compiler.linkdeps += [exports_map]
 
     binary.sources += AddSourceFilesFromDir(os.path.join(builder.currentSourcePath, '..', 'third_party', 'breakpad', 'src', 'common'), [

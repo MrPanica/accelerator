@@ -9,7 +9,7 @@ public Plugin myinfo =
 	name = "Accelerator Local",
 	author = "OpenAI",
 	description = "Local dump console commands for Accelerator",
-	version = "2.7.2",
+	version = "2.7.3",
 	url = "https://github.com/asherkin/accelerator"
 };
 
@@ -45,8 +45,24 @@ void ReplyMultiline(int client, const char[] prefix, const char[] text)
 	}
 }
 
+native bool Accelerator_CacheSourceModVersion(const char[] version);
+
+public APLRes AskPluginLoad2(Handle myself, bool late, char[] error, int errMax)
+{
+	MarkNativeAsOptional("Accelerator_CacheSourceModVersion");
+	return APLRes_Success;
+}
+
 public void OnPluginStart()
 {
+	ConVar smVersion = FindConVar("sourcemod_version");
+	if (smVersion != null && GetFeatureStatus(FeatureType_Native, "Accelerator_CacheSourceModVersion") == FeatureStatus_Available)
+	{
+		char version[64];
+		smVersion.GetString(version, sizeof(version));
+		Accelerator_CacheSourceModVersion(version);
+	}
+
 	RegAdminCmd("sm_dump_list", Command_DumpList, ADMFLAG_RCON, "Lists locally pending Accelerator dump files.");
 	RegAdminCmd("sm_proc_dump", Command_ProcessDump, ADMFLAG_RCON, "Starts asynchronous processing of a local Accelerator dump.");
 	RegAdminCmd("sm_proc_stack_dump", Command_ProcessStackDump, ADMFLAG_RCON, "Starts asynchronous construction of a local trace report.");

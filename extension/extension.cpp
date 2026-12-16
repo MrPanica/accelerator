@@ -164,6 +164,7 @@ public:
 #include <deque>
 #include <iomanip>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <cstdarg>
 #include <ctime>
@@ -885,21 +886,56 @@ namespace
 			return false;
 		}
 
+		std::vector<wchar_t> mutableCommandLine(commandLine.begin(), commandLine.end());
+		mutableCommandLine.push_back(L'\0');
+		std::wstring workingDirectory = GetDirectoryName(application);
+
+		// Limit the interval in which a concurrent helper could inherit our writers.
+		static std::mutex launchMutex;
+		std::unique_lock<std::mutex> launchLock(launchMutex);
 		SECURITY_ATTRIBUTES securityAttributes{};
 		securityAttributes.nLength = sizeof(securityAttributes);
 		securityAttributes.bInheritHandle = TRUE;
 
 		HANDLE outputReadPipe = nullptr;
 		HANDLE outputWritePipe = nullptr;
-		if (!CreatePipe(&outputReadPipe, &outputWritePipe, &securityAttributes, 0)) {
-			error = "CreatePipe failed";
+		HANDLE errorReadPipe = nullptr;
+		HANDLE errorWritePipe = nullptr;
+		auto createPipe = [&](HANDLE &readPipe, HANDLE &writePipe) {
+			return CreatePipe(&readPipe, &writePipe, &securityAttributes, 0) &&
+				SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+		};
+		auto closePipe = [](HANDLE handle) {
+			if (handle) CloseHandle(handle);
+		};
+		if (!createPipe(outputReadPipe, outputWritePipe) ||
+			!createPipe(errorReadPipe, errorWritePipe)) {
+			closePipe(outputReadPipe);
+			closePipe(outputWritePipe);
+			closePipe(errorReadPipe);
+			closePipe(errorWritePipe);
+			error = "Failed to create child output pipes";
 			return false;
 		}
 
-		if (!SetHandleInformation(outputReadPipe, HANDLE_FLAG_INHERIT, 0)) {
+		// Read both streams concurrently so large diagnostics cannot block JSON output.
+		auto readPipe = [](HANDLE pipe, std::string &output) {
+			char buffer[4096];
+			DWORD bytesRead = 0;
+			while (ReadFile(pipe, buffer, sizeof(buffer), &bytesRead, nullptr) && bytesRead != 0) {
+				output.append(buffer, buffer + bytesRead);
+			}
+			CloseHandle(pipe);
+		};
+		std::thread errorReader;
+		try {
+			errorReader = std::thread([&] { readPipe(errorReadPipe, stderrOutput); });
+		} catch (const std::system_error &ex) {
 			CloseHandle(outputReadPipe);
 			CloseHandle(outputWritePipe);
-			error = "SetHandleInformation failed";
+			CloseHandle(errorReadPipe);
+			CloseHandle(errorWritePipe);
+			error = ex.what();
 			return false;
 		}
 
@@ -908,13 +944,9 @@ namespace
 		startupInfo.dwFlags = STARTF_USESTDHANDLES;
 		startupInfo.hStdInput = nullptr;
 		startupInfo.hStdOutput = outputWritePipe;
-		startupInfo.hStdError = outputWritePipe;
+		startupInfo.hStdError = errorWritePipe;
 
 		PROCESS_INFORMATION processInfo{};
-		std::vector<wchar_t> mutableCommandLine(commandLine.begin(), commandLine.end());
-		mutableCommandLine.push_back(L'\0');
-		std::wstring workingDirectory = GetDirectoryName(application);
-
 		BOOL created = CreateProcessW(
 			application.c_str(),
 			mutableCommandLine.data(),
@@ -928,11 +960,14 @@ namespace
 			&processInfo
 		);
 
+		DWORD lastError = created ? ERROR_SUCCESS : GetLastError();
 		CloseHandle(outputWritePipe);
+		CloseHandle(errorWritePipe);
+		launchLock.unlock();
 
 		if (!created) {
-			DWORD lastError = GetLastError();
 			CloseHandle(outputReadPipe);
+			errorReader.join();
 
 			LPWSTR messageBuffer = nullptr;
 			FormatMessageW(
@@ -954,12 +989,8 @@ namespace
 			return false;
 		}
 
-		char buffer[4096];
-		DWORD bytesRead = 0;
-		while (ReadFile(outputReadPipe, buffer, sizeof(buffer), &bytesRead, nullptr) && bytesRead != 0) {
-			stdoutOutput.append(buffer, buffer + bytesRead);
-		}
-		CloseHandle(outputReadPipe);
+		readPipe(outputReadPipe, stdoutOutput);
+		errorReader.join();
 
 		WaitForSingleObject(processInfo.hProcess, INFINITE);
 		DWORD processExitCode = 0;
@@ -1005,7 +1036,7 @@ namespace
 			return false;
 		}
 		output = StripLeadingNonJson(output);
-		if (output.empty() && !stderrOutput.empty()) {
+		if (exitCode != 0 && !stderrOutput.empty()) {
 			error = stderrOutput;
 			return false;
 		}
@@ -2191,12 +2222,10 @@ namespace
 	{
 		std::string carburetorRaw;
 		std::string carburetorError;
-		bool hasCarburetorRaw = false;
 		json carburetorDocument;
 		bool hasCarburetorJson = false;
 		if (normalizedMode == "rawstack" || normalizedMode == "rawmemory" || normalizedMode == "rawraw" || normalizedMode == "all") {
-			hasCarburetorRaw = TryRunCarburetorRaw(entry, settings, carburetorRaw, carburetorError);
-			if (hasCarburetorRaw) {
+			if (TryRunCarburetorRaw(entry, settings, carburetorRaw, carburetorError)) {
 				hasCarburetorJson = ParseCarburetorJson(carburetorRaw, carburetorDocument, carburetorError);
 			}
 		}
@@ -2236,10 +2265,8 @@ namespace
 			return true;
 		}
 		if (normalizedMode == "rawraw") {
-			output = hasCarburetorRaw ? carburetorRaw : RenderRawJson(loadedDump);
-			if (!hasCarburetorRaw && !carburetorError.empty()) {
-				output = std::string("Carburetor unavailable, using built-in raw view.\nReason: ") + carburetorError + "\n\n" + output;
-			}
+			// RawRaw is consumed as JSON, including when the external helper fails.
+			output = hasCarburetorJson ? carburetorRaw : RenderRawJson(loadedDump);
 			return true;
 		}
 		if (normalizedMode == "all") {
@@ -2276,14 +2303,7 @@ namespace
 
 			out
 				<< "\n======== RAWRAW ========\n";
-			if (hasCarburetorRaw) {
-				out << carburetorRaw;
-			} else {
-				if (!carburetorError.empty()) {
-					out << "Carburetor unavailable, using built-in raw view.\nReason: " << carburetorError << "\n\n";
-				}
-				out << RenderRawJson(loadedDump);
-			}
+			out << (hasCarburetorJson ? carburetorRaw : RenderRawJson(loadedDump));
 			output = out.str();
 			return true;
 		}
@@ -3056,6 +3076,36 @@ public:
 	}
 };
 
+static std::string ReadUploadResponse(MemoryDownloader &data)
+{
+	if (!data.GetSize()) {
+		return {};
+	}
+	return TrimCopy(std::string(data.GetBuffer(), data.GetSize()));
+}
+
+// Throttle can return a rejection with HTTP 200. Keep free-form receipts
+// working for custom backends, but never treat these replies as a stored dump.
+static const char *UploadRejection(const std::string &receipt)
+{
+	if (receipt.empty() || receipt.front() == '<' || receipt.find('\0') != std::string::npos) {
+		return "Missing upload confirmation";
+	}
+	const std::string reply = ToLowerCopy(receipt);
+	if (reply.find("rate limit exceeded") == 0) {
+		return "Rate limit exceeded";
+	}
+	if (reply.find("a problem with your host is preventing crash reports") == 0 ||
+		reply.find("servers that support piracy are not welcome") == 0 ||
+		reply.find("sorry, crash submission is currently disabled") == 0) {
+		return "Crash submission rejected";
+	}
+	if (reply.find("crash id:") == 0 && TrimCopy(reply.substr(9)).empty()) {
+		return "Missing crash ID";
+	}
+	return nullptr;
+}
+
 class UploadThread: public IThread
 {
 	char serverId[38] = "";
@@ -3290,7 +3340,7 @@ class UploadThread: public IThread
 			unlink(vdsoOutputPath.c_str());
 		}
 
-		IWebForm *form = webternet->CreateForm();
+		std::unique_ptr<IWebForm> form(webternet->CreateForm());
 
 		const char *minidumpAccount = g_pSM->GetCoreConfigValue("MinidumpAccount");
 		if (minidumpAccount && minidumpAccount[0]) form->AddString("UserID", minidumpAccount);
@@ -3305,14 +3355,14 @@ class UploadThread: public IThread
 		form->AddString("symbol_file", output.c_str());
 
 		MemoryDownloader data;
-		IWebTransfer *xfer = webternet->CreateSession();
+		std::unique_ptr<IWebTransfer> xfer(webternet->CreateSession());
 		xfer->SetFailOnHTTPError(true);
 
 		const char *symbolUrl = g_pSM->GetCoreConfigValue("MinidumpSymbolUrl");
 		if (!symbolUrl) symbolUrl = "http://crash.limetech.org/symbols/submit";
 
 		auto watchdog = StartUploadWatchdog("symbol upload", symbolUrl);
-		bool symbolUploaded = xfer->PostAndDownload(symbolUrl, form, &data, NULL);
+		bool symbolUploaded = xfer->PostAndDownload(symbolUrl, form.get(), &data, NULL);
 		FinishUploadWatchdog(watchdog);
 
 		if (!symbolUploaded) {
@@ -3322,15 +3372,7 @@ class UploadThread: public IThread
 			return false;
 		}
 
-		int responseSize = data.GetSize();
-		char *response = new char[responseSize + 1];
-		strncpy(response, data.GetBuffer(), responseSize + 1);
-		response[responseSize] = '\0';
-		while (responseSize > 0 && response[responseSize - 1] == '\n') {
-			response[--responseSize] = '\0';
-		}
-		AcceleratorDebugLog("Symbol upload complete: %s", response);
-		delete[] response;
+		AcceleratorDebugLog("Symbol upload complete: %s", ReadUploadResponse(data).c_str());
 		return true;
 	}
 #endif
@@ -3344,7 +3386,7 @@ class UploadThread: public IThread
 
 		AcceleratorDebugLog("Submitting binary for %s", codeFile.c_str());
 
-		IWebForm *form = webternet->CreateForm();
+		std::unique_ptr<IWebForm> form(webternet->CreateForm());
 
 		const char *minidumpAccount = g_pSM->GetCoreConfigValue("MinidumpAccount");
 		if (minidumpAccount && minidumpAccount[0]) form->AddString("UserID", minidumpAccount);
@@ -3362,14 +3404,14 @@ class UploadThread: public IThread
 		form->AddFile("code_file", codeFile.c_str());
 
 		MemoryDownloader data;
-		IWebTransfer *xfer = webternet->CreateSession();
+		std::unique_ptr<IWebTransfer> xfer(webternet->CreateSession());
 		xfer->SetFailOnHTTPError(true);
 
 		const char *binaryUrl = g_pSM->GetCoreConfigValue("MinidumpBinaryUrl");
 		if (!binaryUrl) binaryUrl = "http://crash.limetech.org/binary/submit";
 
 		auto watchdog = StartUploadWatchdog("binary upload", binaryUrl);
-		bool binaryUploaded = xfer->PostAndDownload(binaryUrl, form, &data, NULL);
+		bool binaryUploaded = xfer->PostAndDownload(binaryUrl, form.get(), &data, NULL);
 		FinishUploadWatchdog(watchdog);
 
 		if (!binaryUploaded) {
@@ -3379,16 +3421,7 @@ class UploadThread: public IThread
 			return false;
 		}
 
-		int responseSize = data.GetSize();
-		char *response = new char[responseSize + 1];
-		strncpy(response, data.GetBuffer(), responseSize + 1);
-		response[responseSize] = '\0';
-		while (responseSize > 0 && response[responseSize - 1] == '\n') {
-			response[--responseSize] = '\0';
-		}
-		AcceleratorDebugLog("Binary upload complete: %s", response);
-		delete[] response;
-
+		AcceleratorDebugLog("Binary upload complete: %s", ReadUploadResponse(data).c_str());
 		return true;
 	}
 
@@ -3525,12 +3558,8 @@ class UploadThread: public IThread
 			cpu_arch = processState.system_info()->cpu;
 		}
 
-		int requestingThread = processState.requesting_thread();
-		if (requestingThread == -1) {
-			requestingThread = 0;
-		}
-
-		const google_breakpad::CallStack *stack = processState.threads()->at(requestingThread);
+		int requestingThread = 0;
+		const auto *stack = GetRequestingThreadStack(processState, requestingThread);
 		if (!stack) {
 			AcceleratorConsoleWarning("Presubmit failed locally: crashed thread stack was not available");
 			return kPRLocalError;
@@ -3573,7 +3602,7 @@ class UploadThread: public IThread
 		auto summaryLine = summaryStream.str();
 		// printf("%s\n", summaryLine.c_str());
 
-		IWebForm *form = webternet->CreateForm();
+		std::unique_ptr<IWebForm> form(webternet->CreateForm());
 
 		const char *minidumpAccount = g_pSM->GetCoreConfigValue("MinidumpAccount");
 		if (minidumpAccount && minidumpAccount[0]) form->AddString("UserID", minidumpAccount);
@@ -3584,14 +3613,14 @@ class UploadThread: public IThread
 		form->AddString("CrashSignature", summaryLine.c_str());
 
 		MemoryDownloader data;
-		IWebTransfer *xfer = webternet->CreateSession();
+		std::unique_ptr<IWebTransfer> xfer(webternet->CreateSession());
 		xfer->SetFailOnHTTPError(true);
 
 		const char *minidumpUrl = g_pSM->GetCoreConfigValue("MinidumpUrl");
 		if (!minidumpUrl) minidumpUrl = "http://crash.limetech.org/submit";
 
 		auto watchdog = StartUploadWatchdog("presubmit", minidumpUrl);
-		bool uploaded = xfer->PostAndDownload(minidumpUrl, form, &data, NULL);
+		bool uploaded = xfer->PostAndDownload(minidumpUrl, form.get(), &data, NULL);
 		FinishUploadWatchdog(watchdog);
 
 		if (!uploaded) {
@@ -3601,26 +3630,17 @@ class UploadThread: public IThread
 			return kPRRemoteError;
 		}
 
-		int responseSize = data.GetSize();
-		char *response = new char[responseSize + 1];
-		strncpy(response, data.GetBuffer(), responseSize + 1);
-		response[responseSize] = '\0';
-		while (responseSize > 0 && response[responseSize - 1] == '\n') {
-			response[--responseSize] = '\0';
-		}
-		//if (log) fprintf(log, "Presubmit complete: %s\n", response);
-
+		const std::string response = ReadUploadResponse(data);
+		const size_t responseSize = response.size();
 		if (responseSize < 2) {
 			AcceleratorConsoleWarning("Presubmit failed: server response was too short from %s", RedactUrlForLog(minidumpUrl).c_str());
 			AcceleratorDebugLog("Presubmit response too short");
-			delete[] response;
 			return kPRRemoteError;
 		}
 
 		if (response[0] == 'E') {
-			AcceleratorConsoleWarning("Presubmit rejected by server %s: %s", RedactUrlForLog(minidumpUrl).c_str(), &response[2]);
-			AcceleratorDebugLog("Presubmit error: %s", &response[2]);
-			delete[] response;
+			AcceleratorConsoleWarning("Presubmit rejected by server %s: %s", RedactUrlForLog(minidumpUrl).c_str(), response.c_str() + 2);
+			AcceleratorDebugLog("Presubmit error: %s", response.c_str() + 2);
 			return kPRRemoteError;
 		}
 
@@ -3633,22 +3653,20 @@ class UploadThread: public IThread
 		if (response[1] != '|') {
 			AcceleratorConsoleWarning("Presubmit failed: server response delimiter missing from %s", RedactUrlForLog(minidumpUrl).c_str());
 			AcceleratorDebugLog("Response delimiter missing");
-			delete[] response;
 			return kPRRemoteError;
 		}
 
-		unsigned int responseCount = responseSize - 2;
+		size_t responseCount = responseSize - 2;
 		if (responseCount < moduleCount) {
-			AcceleratorConsoleWarning("Presubmit warning: server module response was shorter than request (%u < %u)", responseCount, moduleCount);
-			AcceleratorDebugLog("Response module list doesn't match sent list (%u < %u)", responseCount, moduleCount);
-			delete[] response;
+			AcceleratorConsoleWarning("Presubmit warning: server module response was shorter than request (%zu < %u)", responseCount, moduleCount);
+			AcceleratorDebugLog("Response module list doesn't match sent list (%zu < %u)", responseCount, moduleCount);
 			return presubmitResponse;
 		}
 
 		// There was a presubmit token included.
 		if (tokenBuffer && responseCount > moduleCount && response[2 + moduleCount] == '|') {
-			int tokenStart = 2 + moduleCount + 1;
-			int tokenEnd = tokenStart;
+			size_t tokenStart = 2 + moduleCount + 1;
+			size_t tokenEnd = tokenStart;
 			while (tokenEnd < responseSize && response[tokenEnd] != '|') {
 				tokenEnd++;
 			}
@@ -3659,10 +3677,10 @@ class UploadThread: public IThread
 				tokenBuffer[tokenLength] = '\0';
 			}
 
-			AcceleratorDebugLog("Got a presubmit token from server: %s", tokenBuffer);
+			AcceleratorDebugLog("Received presubmit token");
 		}
 
-		if (moduleCount > 0) {
+		if (moduleCount > 0 && processState.modules()->GetMainModule()) {
 			auto mainModule = processState.modules()->GetMainModule();
 			auto executableBaseDir = PathnameStripper_Directory(mainModule->code_file());
 			InitModuleClassificationMap(executableBaseDir);
@@ -3728,12 +3746,11 @@ class UploadThread: public IThread
 		}
 		AcceleratorDebugLog("PresubmitCrashDump complete");
 
-		delete[] response;
 		return presubmitResponse;
 	}
 
 	bool UploadCrashDump(const char *path, const char *metapath, const char *presubmitToken, char *response, int maxlen) {
-		IWebForm *form = webternet->CreateForm();
+		std::unique_ptr<IWebForm> form(webternet->CreateForm());
 
 		const char *minidumpAccount = g_pSM->GetCoreConfigValue("MinidumpAccount");
 		if (minidumpAccount && minidumpAccount[0]) form->AddString("UserID", minidumpAccount);
@@ -3755,36 +3772,33 @@ class UploadThread: public IThread
 		}
 
 		MemoryDownloader data;
-		IWebTransfer *xfer = webternet->CreateSession();
+		std::unique_ptr<IWebTransfer> xfer(webternet->CreateSession());
 		xfer->SetFailOnHTTPError(true);
 
 		const char *minidumpUrl = g_pSM->GetCoreConfigValue("MinidumpUrl");
 		if (!minidumpUrl) minidumpUrl = "http://crash.limetech.org/submit";
 
 		auto watchdog = StartUploadWatchdog("crash dump upload", minidumpUrl);
-		bool uploaded = xfer->PostAndDownload(minidumpUrl, form, &data, NULL);
+		bool uploaded = xfer->PostAndDownload(minidumpUrl, form.get(), &data, NULL);
 		FinishUploadWatchdog(watchdog);
 
-		if (response) {
-			if (uploaded) {
-				int responseSize = data.GetSize();
-				if (responseSize >= maxlen) responseSize = maxlen - 1;
-				strncpy(response, data.GetBuffer(), responseSize);
-				response[responseSize] = '\0';
-				while (responseSize > 0 && response[responseSize - 1] == '\n') {
-					response[--responseSize] = '\0';
-				}
-			} else {
-				g_pSM->Format(response, maxlen, "%s (%d)", xfer->LastErrorMessage(), xfer->LastErrorCode());
+		if (uploaded) {
+			std::string receipt = ReadUploadResponse(data);
+			if (receipt.compare(0, 3, "\xef\xbb\xbf") == 0) {
+				receipt = TrimCopy(receipt.substr(3));
 			}
+			if (const char *reason = UploadRejection(receipt)) {
+				g_pSM->Format(response, maxlen, "%s from %s", reason, RedactUrlForLog(minidumpUrl).c_str());
+				return false;
+			}
+			g_pSM->Format(response, maxlen, "%s", receipt.c_str());
+			return true;
 		}
 
-		if (!uploaded) {
-			AcceleratorConsoleWarning("Crash dump upload failed via %s: %s (%d)",
-				RedactUrlForLog(minidumpUrl).c_str(), xfer->LastErrorMessage(), xfer->LastErrorCode());
-		}
-
-		return uploaded;
+		g_pSM->Format(response, maxlen, "%s (%d)", xfer->LastErrorMessage(), xfer->LastErrorCode());
+		AcceleratorConsoleWarning("Crash dump upload failed via %s: %s (%d)",
+			RedactUrlForLog(minidumpUrl).c_str(), xfer->LastErrorMessage(), xfer->LastErrorCode());
+		return false;
 	}
 } uploadThread;
 
@@ -3802,8 +3816,6 @@ static void StartAcceleratorBackgroundThreads()
 		StartLocalDumpWorker();
 	}
 }
-
-class VFuncEmptyClass {};
 
 static const char *GetProcessCommandLine()
 {
@@ -3840,49 +3852,25 @@ static const char *GetProcessCommandLine()
 	return cmdline;
 }
 
-const char *GetCmdLine()
+static void CacheCurrentMap()
 {
-#if !defined SMEXT_ENABLE_GAMEHELPERS
-	return GetProcessCommandLine();
-#else
-	static int getCmdLineOffset = 0;
-	if (getCmdLineOffset == 0) {
-		if (!gameconfig || !gameconfig->GetOffset("GetCmdLine", &getCmdLineOffset)) {
-			return "";
-		}
-		if (getCmdLineOffset == 0) {
-			return "";
-		}
+	const char *map = gamehelpers->GetCurrentMap();
+	snprintf(crashMap, sizeof(crashMap), "%s", map ? map : "");
+}
+
+// Newer public SourcePawn interfaces no longer expose GetVersionString().
+// accelerator_local reads the running server's sourcemod_version ConVar.
+static cell_t CacheSourceModVersion(IPluginContext *context, const cell_t *params)
+{
+	char *version = nullptr;
+	if (params[0] != 1 || context->LocalToString(params[1], &version) != 0 || !version || !*version) {
+		return 0;
 	}
-
-	void *cmdline = nullptr;
-#if defined SMEXT_ENABLE_GAMEHELPERS
-	cmdline = gamehelpers->GetValveCommandLine();
-#endif
-	if (!cmdline) {
-		return GetProcessCommandLine();
+	if (strlen(version) >= sizeof(crashSourceModVersion) || strpbrk(version, "\r\n")) {
+		return 0;
 	}
-	void **vtable = *(void ***)cmdline;
-	void *vfunc = vtable[getCmdLineOffset];
-
-	union {
-		const char *(VFuncEmptyClass::*mfpnew)();
-#ifndef WIN32
-		struct {
-			void *addr;
-			intptr_t adjustor;
-		} s;
-	} u;
-	u.s.addr = vfunc;
-	u.s.adjustor = 0;
-#else
-		void *addr;
-	} u;
-	u.addr = vfunc;
-#endif
-
-	return (const char *)(reinterpret_cast<VFuncEmptyClass*>(cmdline)->*u.mfpnew)();
-#endif
+	snprintf(crashSourceModVersion, sizeof(crashSourceModVersion), "%s", version);
+	return 1;
 }
 
 Accelerator::Accelerator() :
@@ -3988,62 +3976,19 @@ bool Accelerator::SDK_OnLoad(char *error, size_t maxlength, bool late)
 
 	g_pSM->AddGameFrameHook(OnGameFrame);
 #elif defined _WINDOWS
-	wchar_t *buf = new wchar_t[sizeof(dumpStoragePath)];
-	size_t num_chars = mbstowcs(buf, dumpStoragePath, sizeof(dumpStoragePath));
-
 	handler = new google_breakpad::ExceptionHandler(
-		std::wstring(buf, num_chars), NULL, dumpCallback, NULL, google_breakpad::ExceptionHandler::HANDLER_ALL,
+		Utf8ToWide(dumpStoragePath), NULL, dumpCallback, NULL, google_breakpad::ExceptionHandler::HANDLER_ALL,
 		static_cast<MINIDUMP_TYPE>(MiniDumpWithUnloadedModules | MiniDumpWithFullMemoryInfo), static_cast<const wchar_t *>(NULL), NULL);
 
 	vectoredHandler = AddVectoredExceptionHandler(0, BreakpadVectoredHandler);
 
-	delete buf;
 #else
 #error Bad platform.
 #endif
 
-	#if SMINTERFACE_EXTENSIONAPI_VERSION >= 9
-	strncpy(crashSourceModVersion, SM_FULL_VERSION, sizeof(crashSourceModVersion) - 1);
-	crashSourceModVersion[sizeof(crashSourceModVersion) - 1] = '\0';
-	#else
-	do {
-		char spJitPath[512];
-		g_pSM->BuildPath(Path_SM, spJitPath, sizeof(spJitPath), "bin/" PLATFORM_ARCH_FOLDER "sourcepawn.jit.x86." PLATFORM_LIB_EXT);
-
-		char spJitError[255];
-		std::unique_ptr<ILibrary> spJit(libsys->OpenLibrary(spJitPath, spJitError, sizeof(spJitError)));
-		if (!spJit) {
-			smutils->LogMessage(myself, "WARNING: Failed to load SourcePawn library %s: %s", spJitPath, spJitError);
-			break;
-		}
-
-		GetSourcePawnFactoryFn factoryFn = (GetSourcePawnFactoryFn)spJit->GetSymbolAddress("GetSourcePawnFactory");
-		if (!factoryFn) {
-			smutils->LogMessage(myself, "WARNING: SourcePawn library is out of date: No factory function.");
-			break;
-		}
-
-		ISourcePawnFactory *spFactory = factoryFn(0x0207);
-		if (!spFactory) {
-			smutils->LogMessage(myself, "WARNING: SourcePawn library is out of date: Failed to get version 2.7", 0x0207);
-			break;
-		}
-
-		ISourcePawnEnvironment *spEnvironment = spFactory->CurrentEnvironment();
-		if (!spEnvironment) {
-			smutils->LogMessage(myself, "WARNING: Could not get SourcePawn environment.");
-			break;
-		}
-
-		ISourcePawnEngine2 *spEngine2 = spEnvironment->APIv2();
-		if (!spEngine2) {
-			smutils->LogMessage(myself, "WARNING: Could not get SourcePawn engine2.");
-			break;
-		}
-
-		strncpy(crashSourceModVersion, spEngine2->GetVersionString(), sizeof(crashSourceModVersion));
-	} while(false);
-	#endif
+	if (late) {
+		CacheCurrentMap();
+	}
 
 	plsys->AddPluginsListener(this);
 
@@ -4057,7 +4002,7 @@ bool Accelerator::SDK_OnLoad(char *error, size_t maxlength, bool late)
 	}
 	delete iterator;
 
-	strncpy(crashCommandLine, GetCmdLine(), sizeof(crashCommandLine) - 1);
+	strncpy(crashCommandLine, GetProcessCommandLine(), sizeof(crashCommandLine) - 1);
 
 	char steamInfPath[512];
 	g_pSM->BuildPath(Path_Game, steamInfPath, sizeof(steamInfPath), "steam.inf");
@@ -4150,6 +4095,7 @@ void Accelerator::SDK_OnAllLoaded()
 	sharesys->RegisterLibrary(myself, "accelerator");
 
 	natives::Setup(m_natives);
+	m_natives.push_back({ "Accelerator_CacheSourceModVersion", CacheSourceModVersion });
 	m_natives.push_back({ nullptr, nullptr }); // SM requires this to signal the end of the native info array
 
 	sharesys->AddNatives(myself, m_natives.data());
@@ -4158,7 +4104,7 @@ void Accelerator::SDK_OnAllLoaded()
 
 void Accelerator::OnCoreMapStart(edict_t *pEdictList, int edictCount, int clientMax)
 {
-	crashMap[0] = '\0';
+	CacheCurrentMap();
 	m_maphasstarted.store(true);
 }
 
@@ -4253,6 +4199,15 @@ void Accelerator::OnPluginLoaded(IPlugin *plugin)
 	if (!runtime || !context) {
 		return;
 	}
+
+#if SMINTERFACE_EXTENSIONAPI_VERSION < 9
+	if (!crashSourceModVersion[0] && context->APIv2()) {
+		const char *version = context->APIv2()->GetVersionString();
+		if (version) {
+			snprintf(crashSourceModVersion, sizeof(crashSourceModVersion), "%s", version);
+		}
+	}
+#endif
 
 	const char *filename = plugin->GetFilename();
 	size_t filenameSize = strlen(filename) + 1;

@@ -29,7 +29,6 @@
  * Version: $Id$
  */
 
-#include <assert.h>
 #include <string.h>
 #include <stdlib.h>
 #include "MemoryDownloader.h"
@@ -51,16 +50,26 @@ DownloadWriteStatus MemoryDownloader::OnDownloadWrite(IWebTransfer *session,
 													  size_t size,
 													  size_t nmemb)
 {
-	size_t total = size * nmemb;
+	// Only small presubmit replies and upload receipts are expected.
+	const size_t maxResponse = 1024 * 1024;
+	if (size == 0 || nmemb == 0)
+		return DownloadWrite_Okay;
+	if (nmemb > (maxResponse - bufpos) / size)
+		return DownloadWrite_Error;
 
-	if (bufpos + total > bufsize)
+	const size_t total = size * nmemb;
+	const size_t required = bufpos + total;
+	if (required > bufsize)
 	{
-		size_t rem = (bufpos + total) - bufsize;
-		bufsize += rem + (rem / 2);
-		buffer = (char *)realloc(buffer, bufsize);
+		size_t capacity = required + required / 2;
+		if (capacity > maxResponse)
+			capacity = maxResponse;
+		char *newBuffer = (char *)realloc(buffer, capacity);
+		if (!newBuffer)
+			return DownloadWrite_Error;
+		buffer = newBuffer;
+		bufsize = capacity;
 	}
-
-	assert(bufpos + total <= bufsize);
 
 	memcpy(&buffer[bufpos], ptr, total);
 	bufpos += total;

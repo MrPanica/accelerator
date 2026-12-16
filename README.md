@@ -2,7 +2,7 @@
 
 Accelerator is a SourceMod extension that captures SRCDS crashes, preserves minidumps, and can process them locally without sending anything to a remote website.
 
-This repository builds the `accelerator` extension itself. It does not vendor or auto-fetch `carburetor` sources. Local raw dump processing uses an external `carburetor` binary that must be provided separately at runtime.
+This repository builds the `accelerator` extension itself. It does not vendor or auto-fetch `carburetor` sources. The 2.7.3 release archives include the matching `carburetor` binaries. When building from source, install them separately for local raw dump processing.
 
 ## Features
 
@@ -126,6 +126,8 @@ Typical `core.cfg` keys for `site` mode:
 Notes:
 
 - `MinidumpDeleteAfterProcessing "1"` keeps the historical behavior and removes successfully processed dumps.
+- Accelerator keeps the dump and its metadata for retry if the transfer fails, the response is empty, HTML or over 1 MiB, or Throttle reports a rate limit or another known rejection. Custom backends should return HTTP errors on failure. Free-form success responses are still supported.
+- Keep the bundled `accelerator_local.smx` enabled in both modes to record the running SourceMod version on API 9 and 10.
 - Local helper commands can still exist, but the extension itself remains in remote upload mode.
 - `MinidumpAccount` should be the Steam account used for dump ownership / attribution.
 - `MinidumpSymbolUpload` controls how aggressively symbols are uploaded in remote mode.

@@ -1,0 +1,57 @@
+diff --git a/src/processor/minidump.cc b/src/processor/minidump.cc
+--- a/src/processor/minidump.cc
++++ b/src/processor/minidump.cc
+@@ -82,6 +82,31 @@ using std::vector;
+
+ namespace {
+
++// DbgHelp can sign-extend addresses above 2 GB in Win32 minidumps.
++bool NormalizeWindowsX86Address(Minidump* minidump, uint64_t* address) {
++  if (*address < 0xffffffff80000000ULL) {
++    return true;
++  }
++
++  off_t position = minidump->Tell();
++  if (position == -1) {
++    return false;
++  }
++  MinidumpSystemInfo* info = minidump->GetSystemInfo();
++  if (!minidump->SeekSet(position)) {
++    return false;
++  }
++
++  const MDRawSystemInfo* system = info ? info->system_info() : nullptr;
++  if (system && system->platform_id == MD_OS_WIN32_NT &&
++      (system->processor_architecture == MD_CPU_ARCHITECTURE_X86 ||
++       system->processor_architecture == MD_CPU_ARCHITECTURE_X86_WIN64)) {
++    *address = static_cast<uint32_t>(*address);
++  }
++  return true;
++}
++
++
+ // Limit arrived at by adding up possible states in Intel Ch. 13.5 X-SAVE
+ // MANAGED STATE
+ // (~ 3680 bytes) plus some extra for the future.
+@@ -1771,6 +1796,11 @@ bool MinidumpThread::Read() {
+     Swap(&thread_.thread_context);
+   }
+
++  if (!NormalizeWindowsX86Address(minidump_,
++                                  &thread_.stack.start_of_memory_range)) {
++    return false;
++  }
++
+   // Check for base + size overflow or undersize.
+   if (thread_.stack.memory.rva == 0 ||
+       thread_.stack.memory.data_size == 0 ||
+@@ -3502,5 +3532,9 @@ bool MinidumpMemoryList::Read(uint32_t expected_size) {
+       if (minidump_->swap())
+         Swap(descriptor);
+
++      if (!NormalizeWindowsX86Address(minidump_,
++                                      &descriptor->start_of_memory_range)) {
++        return false;
++      }
+       uint64_t base_address = descriptor->start_of_memory_range;
+       uint32_t region_size = descriptor->memory.data_size;

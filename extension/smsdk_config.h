@@ -66,7 +66,7 @@
 //#define SMEXT_ENABLE_MEMUTILS
 // IGameHelpers is not guaranteed on older SourceMod builds.
 // Avoid a hard dependency so the extension can still load there.
-//#define SMEXT_ENABLE_GAMEHELPERS
+#define SMEXT_ENABLE_GAMEHELPERS
 //#define SMEXT_ENABLE_TIMERSYS
 #define SMEXT_ENABLE_THREADER
 #define SMEXT_ENABLE_LIBSYS

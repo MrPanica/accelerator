@@ -2,7 +2,12 @@
 
 Accelerator is a SourceMod extension that captures SRCDS crashes, preserves minidumps, and can process them locally without sending anything to a remote website.
 
-This repository builds the `accelerator` extension itself. It does not vendor or auto-fetch `carburetor` sources. The 2.7.3 release archives include the matching `carburetor` binaries. When building from source, install them separately for local raw dump processing.
+The 2.7.3 r2 archives include [Carburetor 1.0.2](https://github.com/MrPanica/carburetor/releases/tag/v1.0.2) for local dump processing. The extension and SourcePawn plugin are unchanged from 2.7.3. If you already run 2.7.3, you can update only the helper for your platform and server architecture. Source builds require a separate Carburetor installation.
+
+- [API 8 and API 9 packages](https://github.com/MrPanica/accelerator/releases/tag/v2.7.3-API8-API9-r2)
+- [API 10 packages](https://github.com/MrPanica/accelerator/releases/tag/v2.7.3-API10-r2)
+
+The Win32 LAA stack fix works on existing dumps. For reports processed by a remote Throttle site, the site operator must also use an updated processor and reprocess the original dump.
 
 ## Features
 

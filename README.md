@@ -79,6 +79,22 @@ The following directories should exist and be writable:
 - `addons/sourcemod/data/dumps/symbols`
 - `addons/sourcemod/data/dumps/outputs`
 
+## Updating SourceMod or the Game
+
+Update the game and SourceMod over the existing installation. Keep
+`addons/sourcemod/configs/core.cfg` or merge its `Minidump*` settings into the
+new copy. Official SourceMod packages do not ship Accelerator's extension,
+helper binaries, or dump data. If a server panel reinstalls or replaces
+`addons/sourcemod`, back up these files and restore the matching Accelerator
+package and your configuration afterward.
+
+After an update, check `sm exts list`. If SourceMod changed its extension API,
+install the corresponding Accelerator package before restarting. The Windows
+Carburetor helper ships with a static C++ runtime and can be reused across
+SourceMod versions. Local processing reads the modules and debug identifiers
+recorded in each dump. Keep the matching symbols for older builds if you need
+to analyze their dumps after an update.
+
 ## Operating Modes
 
 Accelerator supports two distinct modes controlled by `MinidumpMode`.

@@ -124,6 +124,8 @@ $cmakeArgs = @(
 
 if ($Generator -like "Visual Studio*") {
     $cmakeArgs += @("-A", $platform)
+} else {
+    $cmakeArgs += "-DCMAKE_BUILD_TYPE=Release"
 }
 
 & cmake @cmakeArgs
